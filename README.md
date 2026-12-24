@@ -84,6 +84,12 @@ python scripts/sample.py --ckpt weights/budget3d_idol.safetensors --image photo.
 python scripts/sample.py --ckpt weights/budget3d_idol_turbo.safetensors --turbo --image photo.jpg --budget 0.5 --out photo_turbo.ply
 ```
 
+#### Optional Hopper inference
+
+On sm_90 GPUs, `--hopper` enables compiled BF16 blocks, fused Triton kernels
+and FlashAttention-4 for the released Idol and Idol-Turbo checkpoints. See
+[setup, usage and parity checks](docs/hopper.md).
+
 ## 📚 Citation
 
 Tech report coming soon. Until then, please cite the BudgetPix paper, whose method it builds on:

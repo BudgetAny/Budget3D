@@ -36,25 +36,45 @@ def main():
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--warmup_steps", type=int, default=0, help="initial dense steps before the budget applies")
     ap.add_argument("--raw", action="store_true", help="use the raw instead of the EMA weights of a training checkpoint")
-    ap.add_argument("--fast", action="store_true", help="bf16 blocks, fused attention and torch.compile")
+    modes = ap.add_mutually_exclusive_group()
+    modes.add_argument("--fast", action="store_true", help="bf16 blocks, fused attention and torch.compile")
+    modes.add_argument("--hopper", action="store_true", help="Hopper kernels for released Idol or Idol-Turbo weights")
+    ap.add_argument("--benchmark-runs", type=int, help="warm up and time N sampler calls on CUDA")
     ap.add_argument("--out", default="sample.ply")
     a = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
 
+    if a.benchmark_runs is not None and (dev != "cuda" or a.benchmark_runs < 1):
+        ap.error("--benchmark-runs requires CUDA and a positive repeat count")
+    if a.hopper and (dev != "cuda" or torch.cuda.get_device_capability() != (9, 0) or a.raw):
+        ap.error("--hopper requires an sm_90 GPU and released .safetensors weights without --raw")
     weights = idol_weights_dir()
-    model, step = load_budget3d(a.ckpt, turbo=a.turbo, lora=a.lora, device=dev, ema=not a.raw, weights_dir=weights)
-    if a.fast:
-        from budget3d.sampling.fast import optimize_for_inference
-        optimize_for_inference(model)
-    print(f"[sample] loaded {a.ckpt} (step {step}, {'raw' if a.raw else 'EMA'} weights)")
+    if a.hopper:
+        from budget3d.fast import Budget3DRunner
+        model = Budget3DRunner(a.ckpt, weights, turbo=a.turbo, lora=a.lora, device=dev)
+    else:
+        model, step = load_budget3d(a.ckpt, turbo=a.turbo, lora=a.lora, device=dev, ema=not a.raw, weights_dir=weights)
+        if a.fast:
+            from budget3d.sampling.fast import optimize_for_inference
+            optimize_for_inference(model)
+        print(f"[sample] loaded {a.ckpt} (step {step}, {'raw' if a.raw else 'EMA'} weights)")
 
     prepared, cond = ImagePreprocessor(weights, dev, a.mode)(a.image)       # Idol's own framing and frozen encoders
-    if a.turbo:
-        from budget3d.sampling.turbo import sample_turbo
-        latent, camera, layout = sample_turbo(model, cond, a.budget, a.steps or 5, a.rescale_t, seed=a.seed, device=dev)
+    def run():
+        if a.hopper:
+            return model.sample(cond, a.budget, steps=a.steps, cfg=a.cfg, rescale_t=a.rescale_t,
+                                seed=a.seed, warmup_steps=a.warmup_steps)
+        if a.turbo:
+            from budget3d.sampling.turbo import sample_turbo
+            return sample_turbo(model, cond, a.budget, a.steps or 5, a.rescale_t, seed=a.seed, device=dev)
+        return sample(model, cond, a.budget, a.steps or 50, a.cfg, a.rescale_t,
+                      seed=a.seed, device=dev, warmup_steps=a.warmup_steps)
+
+    if a.benchmark_runs:
+        from budget3d.benchmark_hopper import measure
+        latent, camera, layout = measure(run, 1, a.benchmark_runs)
     else:
-        latent, camera, layout = sample(model, cond, a.budget, a.steps or 50, a.cfg, a.rescale_t,
-                                        seed=a.seed, device=dev, warmup_steps=a.warmup_steps)
+        latent, camera, layout = run()
     print(f"[sample] budget {a.budget:.0%} -> {layout}")
 
     # Idol's frozen decoders, unchanged: the model's output is always the full 8,192-token latent
