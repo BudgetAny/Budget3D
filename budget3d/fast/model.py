@@ -1919,11 +1919,27 @@ def inject_turbo_lora(model, lora_path: str):
             blk.mlp.mlp[0] = PhaseLoRALinear(blk.mlp.mlp[0], LORA_RANK, LORA_ALPHA, state)
             blk.mlp.mlp[2] = PhaseLoRALinear(blk.mlp.mlp[2], LORA_RANK, LORA_ALPHA, state)
     sd = load_file(lora_path)
-    missing, unexpected = model.load_state_dict(sd, strict=False)
-    if unexpected:
-        raise ValueError(f"unexpected LoRA keys: {unexpected[:5]}")
+    expected = {f"{prefix}.{key}" for prefix, layer in model.named_modules()
+                if isinstance(layer, PhaseLoRALinear) for key, _ in layer.named_parameters(recurse=False)}
+    if expected != sd.keys():
+        raise ValueError(f"Incompatible Turbo LoRA; missing: {sorted(expected - sd.keys())[:5]}, "
+                         f"unexpected: {sorted(sd.keys() - expected)[:5]}")
+    model.load_state_dict(sd, strict=False)  # the adapter only provides the two phase projections
     model.phase_state = state
     return model
+
+
+def _load_release_weights(model, sd):
+    # The two releases omit only the fixed Sobol positions supplied by Idol.
+    # Check before copying: a Turbo LoRA alone is a valid subset of the Turbo keys.
+    expected = model.state_dict().keys()
+    missing = expected - sd.keys() - {"pos_pe"}
+    unexpected = sd.keys() - expected
+    if missing or unexpected:
+        raise ValueError(f"Expected a complete Budget3D checkpoint (check --ckpt, --turbo and --lora); "
+                         f"missing {len(missing)} keys: {sorted(missing)[:5]}, "
+                         f"unexpected {len(unexpected)} keys: {sorted(unexpected)[:5]}")
+    model.load_state_dict({"pos_pe": model.pos_pe, **sd}, strict=True)
 
 
 def load_budget3d_model(
@@ -1943,12 +1959,10 @@ def load_budget3d_model(
     model.load_state_dict(load_file(os.path.join(weights_dir, "denoiser.safetensors")), strict=False)
     model = model.to(device).bind_geometry()
     if turbo:
-        assert lora_path is not None
+        if not lora_path:
+            raise ValueError("Turbo requires an Idol-Turbo LoRA file")
         inject_turbo_lora(model, lora_path)
-    sd = load_file(ckpt_path)
-    missing, unexpected = model.load_state_dict(sd, strict=False)
-    if unexpected or not sd:
-        raise ValueError(f"Incompatible checkpoint (check --turbo); unexpected keys: {unexpected[:5]}")
+    _load_release_weights(model, load_file(ckpt_path))
     model = model.bind_geometry().eval().requires_grad_(False)
     if turbo:
         # Every weight source is loaded at this point, so the two-phase merge is exact.

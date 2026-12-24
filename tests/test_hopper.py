@@ -9,19 +9,43 @@ from tensordict import TensorDict
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from budget3d.benchmark_hopper import measure
 from budget3d.fast import Budget3DRunner
+from budget3d.fast import model as hopper
 from budget3d.models.load import idol_weights_dir, load_budget3d
 from budget3d.sampling.sampler import sample
 from budget3d.sampling.turbo import sample_turbo
 
 
+def check_checkpoint_keys():
+    # Small stand-in for a Turbo release. Only the frozen Sobol positions come from Idol.
+    model = torch.nn.Module()
+    model.register_buffer("pos_pe", torch.ones(1))
+    model.base = torch.nn.Linear(1, 1)
+    model.fast_A = torch.nn.Parameter(torch.ones(1))
+    weights = dict(model.named_parameters())
+    hopper._load_release_weights(model, weights)
+    for bad in ({}, {"fast_A": weights["fast_A"]}, {**weights, "unknown": torch.ones(1)},
+                {k: v for k, v in weights.items() if k != "base.bias"}):
+        try:
+            hopper._load_release_weights(model, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted an incompatible checkpoint with keys {list(bad)}")
+
+
 @torch.no_grad()
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ckpt", required=True)
+    parser.add_argument("--ckpt", help="also compare a real Hopper forward with the reference")
     parser.add_argument("--turbo", action="store_true")
     parser.add_argument("--lora")
     parser.add_argument("--benchmark-runs", type=int)
     args = parser.parse_args()
+    check_checkpoint_keys()
+    if not args.ckpt:
+        if args.turbo or args.lora or args.benchmark_runs is not None:
+            parser.error("GPU checks require --ckpt")
+        print("Hopper checkpoint checks passed")
+        return
     torch.manual_seed(42)
     cond = TensorDict({f"feature{i}": torch.randn(1, 4101, width, device="cuda")
                        for i, width in enumerate((1280, 128), 1)}, batch_size=1)

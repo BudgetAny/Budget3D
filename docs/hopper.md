@@ -18,7 +18,10 @@ python scripts/sample.py --ckpt weights/budget3d_idol_turbo.safetensors --turbo 
 The runner loads one released checkpoint. Idol uses 50 steps and CFG 3 by
 default, refreshing its adaptive octree at steps 0 and 5. Turbo uses five
 guidance-free steps with per-step refresh and premerged phase-specific LoRA
-weights. It needs the matching LoRA file (`--lora` or automatic download).
+weights. Pass the full Budget3D release to `--ckpt`. Turbo also needs the
+matching Idol-Turbo adapter (`--lora` or automatic download). A LoRA file
+alone is rejected as an incomplete checkpoint. The fixed Sobol positions
+are loaded from Idol when omitted by the release.
 Budgets are fractions in [1/16, 1]. Use `--fast` separately for the standard
 compiled path. Use the standard sampler for training checkpoints.
 
